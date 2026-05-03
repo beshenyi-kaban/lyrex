@@ -1,0 +1,79 @@
+/*
+ * types.chh -- Shared CHILL mode (type) declarations for Lyrex.
+ *
+ * All inter-module mode definitions live here so that point-code
+ * widths, GT formats and tariff scales are consistent across the
+ * codebase.  Numeric scales are documented in millicents (1/100000
+ * of the major currency unit) unless explicitly noted.
+ */
+
+NEWMODE
+    /* ----- Basic widths ----- */
+    OCTET       = INT(0:255),
+    WORD16      = INT(0:65535),
+    /* 24-bit MTP-3 SIO/SLS combined point code (ITU variant). */
+    PC14        = INT(0:16383),
+    SLS4        = INT(0:15),
+
+    /* ----- Identifiers ----- */
+    IMSI_DIGITS = CHARS(15),
+    MSISDN_DIGITS = CHARS(15),
+    /* TCAP dialogue id is 32-bit per Q.771; we keep upper 8 bits as
+       node-id and lower 24 bits as monotonically increasing counter. */
+    DIALOGUE_ID = INT(0:16777215),
+    INVOKE_ID   = INT(-128:127),
+
+    /* ----- Money ----- */
+    /* Account balance in millicents (signed, 64-bit on supported
+       platforms; 32-bit fallback covers ~21 474 major units which is
+       sufficient for prepaid). */
+    MONEY       = LONG INT,
+
+    /* ----- Address forms ----- */
+    GT_ADDR = STRUCT(
+        nai      OCTET,         /* Nature of address indicator */
+        np       OCTET,         /* Numbering plan */
+        tt       OCTET,         /* Translation type */
+        digits   CHARS(20),     /* Trailing 'F' pads odd-length GT */
+        len      INT(0:20)      /* Logical digit count */
+    ),
+
+    SCCP_ADDR = STRUCT(
+        ri       BOOL,          /* TRUE => route on GT, FALSE => on PC */
+        pc       PC14,
+        ssn      OCTET,
+        gt       GT_ADDR
+    ),
+
+    /* ----- TCAP ----- */
+    TCAP_PKG_TYPE = SET (
+        TCAP_BEGIN, TCAP_CONTINUE, TCAP_END, TCAP_ABORT, TCAP_UNI
+    ),
+
+    /* ----- MAP application contexts (subset) ----- */
+    MAP_AC = SET (
+        AC_NETWORK_LOC_UP,         /* updateLocation */
+        AC_LOC_INFO_RETRIEVAL,     /* sendRoutingInfo */
+        AC_SUBSCRIBER_INFO,        /* anyTimeInterrogation */
+        AC_SHORT_MSG_GATEWAY,      /* mt-forwardSM / sri-for-sm */
+        AC_INFO_RETRIEVAL,         /* sendAuthenticationInfo */
+        AC_SUBSCRIBER_DATA_MGMT    /* insertSubscriberData / cancelLocation */
+    ),
+
+    /* ----- Result codes ----- */
+    RC = SET (
+        RC_OK,
+        RC_RETRY,
+        RC_NO_ROUTE,
+        RC_TIMEOUT,
+        RC_DECODE,
+        RC_PROVISIONING,
+        RC_BUSY,
+        RC_DENIED,
+        RC_INTERNAL
+    );
+
+/* Platform endianness flag.  Set at build by scripts/build.sh based on
+   uname.  Big-endian is the historical reference target (SPARC). */
+SYNMODE BIG_ENDIAN_HOST = BOOL;
+DCL HOST_BIG_ENDIAN BIG_ENDIAN_HOST INIT := TRUE;

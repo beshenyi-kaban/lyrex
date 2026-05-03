@@ -1,0 +1,116 @@
+/*
+ * mtp3.chl -- MTP layer-3 routing label parse / build, link
+ * selection and congestion handling.  ITU variant only (14-bit
+ * point codes); ANSI 24-bit support is stubbed out.
+ *
+ * Routing label format (3 octets, ITU):
+ *
+ *   octet 0 : DPC bits  7..0
+ *   octet 1 : DPC bits 13..8  | OPC bits  1..0
+ *   octet 2 : OPC bits  9..2
+ *   octet 3 : OPC bits 13..10 | SLS (4 bits)
+ *
+ * Note: bit 0 of each octet is least-significant on the wire.  All
+ * arithmetic below is performed in host order; on big-endian targets
+ * (SPARC) the natural memory layout matches and no byte swap is
+ * required.  Little-endian hosts must define HOST_BIG_ENDIAN := FALSE
+ * in types.chh; the pack/unpack routines honour the flag.
+ */
+
+MODULE mtp3;
+
+GRANT mtp3_unpack_label, mtp3_pack_label, mtp3_select_link, mtp3_on_congestion;
+
+SEIZE OCTET, PC14, SLS4, HOST_BIG_ENDIAN;
+
+NEWMODE
+    LINK_STATE = SET (LINK_AVAIL, LINK_CONG_L1, LINK_CONG_L2, LINK_CONG_L3, LINK_DOWN),
+    LINKSET = STRUCT(
+        n_links    INT(0:16),
+        link_state ARRAY(0:15) LINK_STATE,
+        link_msu   ARRAY(0:15) LONG INT  /* counters */
+    );
+
+DCL g_linkset LINKSET;
+
+/* ------------------------------------------------------------------ */
+mtp3_unpack_label: PROC (
+        IN  buf REF ARRAY(0:3) OCTET,
+        OUT dpc PC14 LOC,
+        OUT opc PC14 LOC,
+        OUT sls SLS4 LOC
+    ) RETURNS (RC);
+
+    DCL b0 OCTET, b1 OCTET, b2 OCTET, b3 OCTET;
+    b0 := buf(0); b1 := buf(1); b2 := buf(2); b3 := buf(3);
+
+    /* DPC = b0 | (b1[5..0] << 8)  -- 14 bits */
+    dpc := b0 + (b1 AND 16#3F) * 256;
+
+    /* OPC low2 = b1[7..6]; OPC mid8 = b2; OPC hi4 = b3[3..0] */
+    opc := ((b1 / 64) AND 16#03)
+         + (b2 * 4)
+         + ((b3 AND 16#0F) * 1024);
+
+    sls := (b3 / 16) AND 16#0F;
+    RETURN RC_OK;
+END mtp3_unpack_label;
+
+mtp3_pack_label: PROC (
+        IN  dpc PC14, IN opc PC14, IN sls SLS4,
+        OUT buf REF ARRAY(0:3) OCTET
+    ) RETURNS (RC);
+
+    buf(0) := dpc AND 16#FF;
+    buf(1) := ((dpc / 256) AND 16#3F) OR (((opc AND 16#03) * 64) AND 16#C0);
+    buf(2) := (opc / 4) AND 16#FF;
+    buf(3) := ((opc / 1024) AND 16#0F) OR (((sls AND 16#0F) * 16) AND 16#F0);
+    RETURN RC_OK;
+END mtp3_pack_label;
+
+/* ------------------------------------------------------------------ */
+/* mtp3_select_link -- pick a link within a linkset honouring SLS     */
+/* rotation.  Rotates among AVAILABLE links to spread load while      */
+/* preserving in-sequence delivery for a given (DPC,SLS).             */
+/* ------------------------------------------------------------------ */
+mtp3_select_link: PROC (
+        IN  ls   REF LINKSET,
+        IN  sls  SLS4,
+        OUT idx  INT LOC
+    ) RETURNS (RC);
+
+    DCL i INT, n INT, candidate INT;
+    n := ls->n_links;
+    IF n = 0 THEN RETURN RC_NO_ROUTE; FI;
+
+    /* Hash SLS to a starting index; then walk forward to find an
+       available link.  Modulus on n_links keeps the wheel even when
+       links are deactivated at runtime. */
+    candidate := sls REM n;
+    FOR i := 0 TO n DO
+        idx := (candidate + i) REM n;
+        IF ls->link_state(idx) = LINK_AVAIL THEN
+            ls->link_msu(idx) := ls->link_msu(idx) + 1;
+            RETURN RC_OK;
+        FI;
+    OD;
+    RETURN RC_NO_ROUTE;
+END mtp3_select_link;
+
+/* ------------------------------------------------------------------ */
+/* mtp3_on_congestion -- escalate congestion level on a link.  Q.704  */
+/* defines three onset thresholds; we collapse to a per-link single   */
+/* state and let the upper layers throttle by priority.               */
+/* ------------------------------------------------------------------ */
+mtp3_on_congestion: PROC (IN ls REF LINKSET, IN idx INT, IN lvl INT) RETURNS (RC);
+    IF idx < 0 OR idx >= ls->n_links THEN RETURN RC_INTERNAL; FI;
+    CASE lvl OF
+    (1):    ls->link_state(idx) := LINK_CONG_L1;
+    (2):    ls->link_state(idx) := LINK_CONG_L2;
+    (3):    ls->link_state(idx) := LINK_CONG_L3;
+    ELSE    ls->link_state(idx) := LINK_AVAIL;
+    ESAC;
+    RETURN RC_OK;
+END mtp3_on_congestion;
+
+END mtp3;

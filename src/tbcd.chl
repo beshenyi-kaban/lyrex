@@ -1,0 +1,144 @@
+/*
+ * tbcd.chl -- TBCD (Telephony Binary-Coded Decimal) and plain-BCD
+ * digit codecs.  Used by SCCP global title, MAP IMSI/MSISDN and
+ * called/calling party numbers.
+ *
+ * Encoding rule (ITU-T Q.713 § 3.4.2.3.3):
+ *   Each octet carries two digits.  The lower nibble is the FIRST
+ *   (left-most) digit, the upper nibble is the SECOND.  An odd
+ *   number of digits is padded with the filler 0xF in the upper
+ *   nibble of the last octet.
+ */
+
+MODULE tbcd;
+
+GRANT
+    tbcd_decode,
+    tbcd_encode,
+    tbcd_decode_imsi,
+    tbcd_validate_e164;
+
+SEIZE OCTET, IMSI_DIGITS;
+
+/* ------------------------------------------------------------------ */
+/* tbcd_decode -- decode `len` octets into ASCII digits.              */
+/* `nibbles` is the *digit* count (may be odd).  Returns RC_OK or     */
+/* RC_DECODE on bad nibble.                                           */
+/* ------------------------------------------------------------------ */
+tbcd_decode: PROC (
+        IN  buf    REF ARRAY(0:31) OCTET,
+        IN  nibbles INT,
+        OUT out    REF CHARS(*),
+        OUT got    INT LOC
+    ) RETURNS (RC);
+
+    DCL i INT, oct OCTET, hi OCTET, lo OCTET, j INT;
+
+    j := 0;
+    FOR i := 0 TO (nibbles + 1) / 2 - 1 DO
+        oct := buf(i);
+        lo  := oct AND 16#0F;
+        hi  := (oct / 16) AND 16#0F;
+
+        /* Lower nibble is always a digit -- pad cannot appear here. */
+        IF lo > 9 THEN
+            RETURN RC_DECODE;
+        FI;
+        out(j) := CHAR(lo + 16#30);
+        j := j + 1;
+
+        /* Upper nibble: digit, OR filler 0xF on the trailing octet
+           when `nibbles` is odd. */
+        IF hi = 16#0F AND i = (nibbles + 1) / 2 - 1 THEN
+            EXIT;            /* trailing pad, stop */
+        FI;
+        IF hi > 9 THEN
+            RETURN RC_DECODE;
+        FI;
+        out(j) := CHAR(hi + 16#30);
+        j := j + 1;
+    OD;
+
+    got := j;
+    RETURN RC_OK;
+END tbcd_decode;
+
+/* ------------------------------------------------------------------ */
+/* tbcd_encode -- inverse of tbcd_decode.  `digits` are ASCII '0'..'9' */
+/* and length `n`.  Output `buf` receives ceil(n/2) octets.           */
+/* ------------------------------------------------------------------ */
+tbcd_encode: PROC (
+        IN  digits REF CHARS(*),
+        IN  n      INT,
+        OUT buf    REF ARRAY(0:31) OCTET,
+        OUT olen   INT LOC
+    ) RETURNS (RC);
+
+    DCL i INT, b OCTET, d1 OCTET, d2 OCTET;
+
+    i := 0;
+    olen := 0;
+    WHILE i < n DO
+        d1 := NUM(digits(i)) - 16#30;
+        IF d1 > 9 THEN RETURN RC_DECODE; FI;
+
+        IF i + 1 < n THEN
+            d2 := NUM(digits(i + 1)) - 16#30;
+            IF d2 > 9 THEN RETURN RC_DECODE; FI;
+            b := (d2 * 16) OR d1;
+        ELSE
+            /* Odd: pad upper nibble with 0xF. */
+            b := (16#F0) OR d1;
+        FI;
+        buf(olen) := b;
+        olen := olen + 1;
+        i := i + 2;
+    OD;
+    RETURN RC_OK;
+END tbcd_encode;
+
+/* ------------------------------------------------------------------ */
+/* tbcd_decode_imsi -- specialised wrapper that strips the leading    */
+/* length byte present in MAP-encoded IMSI parameters and validates   */
+/* that the result has between 6 and 15 digits per 3GPP TS 23.003.    */
+/* ------------------------------------------------------------------ */
+tbcd_decode_imsi: PROC (
+        IN  packed REF ARRAY(0:15) OCTET,
+        OUT imsi   REF IMSI_DIGITS,
+        OUT n      INT LOC
+    ) RETURNS (RC);
+
+    DCL plen INT, rc RC, scratch CHARS(16);
+
+    /* First octet is the encoded-length-in-octets, *not* digits. */
+    plen := packed(0);
+    rc := tbcd_decode(packed(1 UP 15), plen * 2, scratch, n);
+    IF rc /= RC_OK THEN RETURN rc; FI;
+
+    IF n < 6 OR n > 15 THEN
+        RETURN RC_DECODE;
+    FI;
+    imsi := scratch(0 UP 15);
+    RETURN RC_OK;
+END tbcd_decode_imsi;
+
+/* ------------------------------------------------------------------ */
+/* tbcd_validate_e164 -- length-only sanity check for an E.164 MSISDN */
+/* in ASCII form.  Returns TRUE for 1..15 digit strings.              */
+/* ------------------------------------------------------------------ */
+tbcd_validate_e164: PROC (
+        IN  msisdn REF CHARS(*),
+        IN  n      INT
+    ) RETURNS (BOOL);
+
+    DCL i INT;
+    IF n < 1 OR n > 15 THEN RETURN FALSE; FI;
+    FOR i := 0 TO n - 1 DO
+        IF NUM(msisdn(i)) < 16#30 OR NUM(msisdn(i)) > 16#39 THEN
+            RETURN FALSE;
+        FI;
+    OD;
+    RETURN TRUE;
+END tbcd_validate_e164;
+
+END tbcd;
